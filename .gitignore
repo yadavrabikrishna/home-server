@@ -1,0 +1,35 @@
+# Environment files and secrets
+.env
+.env.*
+!.env.example
+!.env.template
+
+# Persistent application data
+**/data/
+**/postgres-data/
+**/mysql-data/
+**/n8n_data/
+
+# Backups and database dumps
+backups/
+*.sql
+*.sql.gz
+*.dump
+*.tar
+*.tar.gz
+*.zip
+
+# Credentials and private keys
+credentials*.json
+*.pem
+*.key
+id_rsa
+id_ed25519
+
+# Logs
+*.log
+
+# Temporary files
+*.tmp
+*.bak
+.DS_Store
