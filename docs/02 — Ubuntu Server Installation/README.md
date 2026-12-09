@@ -25,18 +25,60 @@ The server is installed on an Acer Aspire ES1-523-DG laptop. See [Hardware Speci
 
 ## 2. BIOS / UEFI Configuration
 
-The current disk contains an EFI System Partition mounted at `/boot/efi`, which confirms that the installed system uses UEFI boot.
+### Confirmed working configuration
 
-| Setting | Status |
+The Acer Aspire ES1-523 initially presented a boot-media compatibility problem during installation: it appeared to boot only MBR/Legacy-style media, while the intended installation was GPT with UEFI. This was resolved. The installed server now boots successfully using **UEFI + GPT with Secure Boot enabled**.
+
+This is an important installation lesson: the laptop should not be documented as MBR-only. The installer media boot mode, firmware boot mode, and disk partitioning scheme must be compatible with one another.
+
+| Setting | Current / confirmed state |
 |---|---|
-| Boot mode | UEFI (confirmed by EFI System Partition) |
-| Firmware version | V1.04 |
-| Secure Boot | Not recorded |
-| Boot order | Not recorded |
+| Firmware | Acer firmware version V1.04 |
+| Boot mode | UEFI |
+| Disk partition table | GPT |
+| Secure Boot | Enabled |
+| Installed boot layout | EFI System Partition mounted at `/boot/efi` |
+| Legacy/CSM mode | Not recorded; do not assume its exact setting |
+| Boot order / F12 boot menu | Exact settings used during the original fix were not recorded |
 | SATA/storage controller mode | Not recorded |
-| Firmware virtualization setting | AMD-V capability is present; firmware toggle state at installation is not recorded |
+| AMD-V | CPU supports AMD-V; exact firmware toggle state was not recorded |
 
-Do not change firmware settings without a specific reason. Before reinstalling, verify the boot mode and firmware settings directly on the laptop.
+### Installation and boot-media guidance
+
+For a future reinstall:
+
+1. Prepare the Ubuntu Server installer USB for **GPT partitioning and UEFI boot** (for example, in Rufus choose the GPT partition scheme and UEFI target when those options are available).
+2. Open the Acer firmware setup and ensure the machine is configured to boot in UEFI mode.
+3. Use the one-time boot menu and select the USB's **UEFI** boot entry, rather than a Legacy/MBR entry.
+4. Keep Secure Boot enabled; the current Ubuntu installation has successfully booted with it enabled.
+5. In the Ubuntu installer, use a GPT disk layout with an EFI System Partition. The current installation also has a separate `/boot` partition and an LVM physical volume for the root logical volume.
+6. After installation, verify that the machine boots from the internal disk in UEFI mode and that Secure Boot remains enabled.
+
+**Historical detail not yet captured:** the exact BIOS menu changes and exact Rufus/USB-writing options used to resolve the original boot issue were not retained in the available setup notes. The steps above are the recommended repeatable UEFI/GPT procedure, not a claim that every menu option was recorded verbatim from the original installation.
+
+### Verify the live configuration
+
+Run these commands from Ubuntu:
+
+```bash
+# Confirm UEFI boot mode
+if [ -d /sys/firmware/efi ]; then
+  echo "Booted in UEFI mode"
+else
+  echo "Booted in Legacy BIOS mode"
+fi
+
+# Inspect the disk partition table (look for "gpt")
+sudo parted -l
+
+# Check Secure Boot state (requires mokutil)
+mokutil --sb-state
+
+# Inspect EFI boot entries
+sudo efibootmgr -v
+```
+
+Do not change firmware settings without a specific reason. Before reinstalling, record the actual firmware menu values and verify the boot mode, GPT partition table, and Secure Boot state from the operating system.
 
 ## 3. Disk Partitioning
 
