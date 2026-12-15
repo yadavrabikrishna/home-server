@@ -1,0 +1,22 @@
+services:
+  hermes:
+    # Pinned by digest so a rebuild gives the same version (see README, "Update").
+    image: nousresearch/hermes-agent@sha256:d4d5a7ccb8970eb225a094b96e310c3ab72f7ce271d79e9c54e91b5e7bf2bd7b
+    container_name: hermes
+    restart: unless-stopped
+    command: gateway run
+    environment:
+      - HERMES_DASHBOARD=1          # web dashboard on port 9119
+      - API_SERVER_ENABLED=true     # OpenAI-compatible API on port 8642 (internal only)
+      - API_SERVER_HOST=0.0.0.0
+      - API_SERVER_KEY=${API_SERVER_KEY}
+    volumes:
+      - ./data:/opt/data            # all Hermes state: config, keys, sessions, skills
+    ports:
+      - "127.0.0.1:9119:9119"       # local testing from the server only
+    networks: [proxy]
+    mem_limit: 1g
+
+networks:
+  proxy:
+    external: true
