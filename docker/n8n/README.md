@@ -15,13 +15,18 @@ Media Tools is a supporting service for n8n workflows. n8n and Media Tools are d
 
 ## Status
 
-Last updated: 2026-12-12
+Last updated: 2026-12-18
 
 | Item | Status | Notes |
 |---|---|---|
-| n8n connected to the shared PostgreSQL | Verified | Database migrations completed, editor reachable, owner account created, n8n tables present in the `n8n` database |
-| Media Tools reachable from an n8n workflow | Verified | `GET http://media-tools:8000/health` |
-| Backup and restore commands in this file | **Not yet tested** | Rewritten for the shared PostgreSQL. Run one backup and one test restore before relying on them |
+| n8n connected to the shared PostgreSQL | Verified | Database migrations completed, editor reachable, n8n tables present |
+| Media Tools API health endpoint | Verified | `GET http://media-tools:8000/health` |
+| n8n-to-Media Tools connectivity | Verified | n8n container can reach Media Tools over the Compose default network |
+| Shell execution endpoint | Verified | `POST /sh` successfully executed a test command |
+| Edge TTS generation | Verified | Nepali MP3 and SRT files generated successfully |
+| FFmpeg conversion and video generation | Pending | To be tested through n8n workflows |
+| Video downloading | Pending | To be tested through n8n workflows |
+| Backup and restore commands | Not yet tested | Run a backup and test restore before relying on them |
 
 ---
 
@@ -31,9 +36,11 @@ Last updated: 2026-12-12
 
 | Service | Purpose | Image / Build | Compose project |
 |---|---|---|---|
-| `n8n` | Workflow automation | `docker.n8n.io/n8nio/n8n:latest` | `docker/n8n` |
-| `media-tools` | TTS and FFmpeg processing | Built locally from `../media-tools` | `docker/n8n` |
+| `n8n` | Workflow automation and job orchestration | `docker.n8n.io/n8nio/n8n:latest` | `docker/n8n` |
+| `media-tools` | Internal shell execution service with media-processing tools | Built locally from `../media-tools` | `docker/n8n` |
 | `postgres` | Shared database server (database `n8n`) | `postgres:16-alpine` | [`docker/postgres`](../postgres/README.md) |
+
+Media Tools provides the execution environment. n8n controls the workflow, commands, input files, output paths, and processing options.
 
 ### Access and networking
 
@@ -42,6 +49,7 @@ Last updated: 2026-12-12
 | n8n | `https://n8n.vidsikmultipurpose.com.np` | External through Cloudflare Tunnel |
 | PostgreSQL | `postgres:5432` | Internal Docker network `database` |
 | Media Tools | `http://media-tools:8000` | Internal Compose default network |
+| Shared media directory | `/files` | Shared bind mount inside n8n and Media Tools |
 
 Network configuration:
 
@@ -50,29 +58,43 @@ Network configuration:
 - The shared PostgreSQL container connects to the external `database` network only.
 - n8n communicates with PostgreSQL using the hostname `postgres` over the `database` network.
 - n8n communicates with Media Tools using the hostname `media-tools` over the Compose default network.
-- PostgreSQL and Media Tools are not exposed through public ports.
+- n8n and Media Tools share the host media directory through `/files`.
+- Media Tools does not connect to the public `proxy` network.
+- PostgreSQL and Media Tools are not exposed through public host ports.
 - Cloudflare Tunnel provides external access to n8n through the `proxy` network.
 
 ### Architecture diagram
 
 ```text
-                       Internet
-                          |
-                 Cloudflare Tunnel
-                          |
-                  network: proxy
-                          |
-                         n8n
-                  /               \
-     network: database         network: default
-            |                         |
-   PostgreSQL (shared)            Media Tools
-   postgres:5432                  media-tools:8000
-   docker/postgres/               FastAPI + Edge TTS + FFmpeg
-   (own data folder)
-```
+                         Internet
+                            |
+                   Cloudflare Tunnel
+                            |
+                     network: proxy
+                            |
+                           n8n
+                    /       |       \
+                   /        |        \
+       network: database   |    network: default
+                 |         |          |
+          PostgreSQL       |      Media Tools
+          postgres:5432    |      media-tools:8000
+          shared DB        |      FastAPI + /sh
+                           |
+                    Shared filesystem
+                           |
+                 /home/rabikryadav/media
+                           |
+                       /files
+                  (n8n + Media Tools)
 
----
+Media Tools execution environment:
+  - Edge TTS
+  - FFmpeg
+  - yt-dlp
+  - Deno
+  - Other installed shell utilities
+```
 
 ## 2. Directory Structure
 
@@ -85,7 +107,13 @@ docker/
 ├── media-tools/
 │   ├── Dockerfile
 │   ├── app.py
-│   └── requirements.txt
+│   ├── requirements.txt
+│   └── scripts/
+│       ├── README.md
+│       ├── convert-media.sh
+│       ├── download-video.sh
+│       ├── generate-tts.sh
+│       └── generate-video.sh
 │
 ├── postgres/
 │   ├── README.md
@@ -106,7 +134,13 @@ docker/
 ├── media-tools/
 │   ├── Dockerfile
 │   ├── app.py
-│   └── requirements.txt
+│   ├── requirements.txt
+│   └── scripts/
+│       ├── README.md
+│       ├── convert-media.sh
+│       ├── download-video.sh
+│       ├── generate-tts.sh
+│       └── generate-video.sh
 │
 ├── postgres/
 │   ├── docker-compose.yml
@@ -117,6 +151,9 @@ docker/
     ├── docker-compose.yml
     ├── .env
     └── data/
+
+/home/rabikryadav/media/
+└── Shared input, output, download and processing files
 ```
 
 ### Persistent directories
@@ -126,10 +163,13 @@ docker/
 | `n8n/data/` | n8n application data and configuration |
 | `n8n/.env` | Actual environment variables and secrets |
 | `postgres/data/` | PostgreSQL database files (documented in the [PostgreSQL README](../postgres/README.md)) |
+| `/home/rabikryadav/media/` | Shared media storage mounted as `/files` inside n8n and Media Tools |
 
 `n8n/data/` is bind-mounted persistent storage. Its contents survive ordinary container replacement and `docker compose down`. It must be owned by UID `1000` (see [section 7.2](#72-prepare-the-data-directory)).
 
 n8n no longer has its own `postgres-data/` directory. The database files now live in `postgres/data/`.
+
+Media files are stored outside the containers. Both n8n and Media Tools access the same host directory through the `/files` bind mount. Large media files should not be transferred through HTTP requests; pass their file paths to Media Tools instead.
 
 **Important:** Never commit the actual `.env`, `n8n/data/`, or `postgres/data/` to GitHub.
 
@@ -194,7 +234,7 @@ services:
     restart: unless-stopped
     depends_on:
       media-tools:
-        condition: service_started
+        condition: service_healthy
     environment:
       - DB_TYPE=postgresdb
       - DB_POSTGRESDB_HOST=postgres
@@ -211,18 +251,43 @@ services:
       - TZ=Asia/Kathmandu
       - EXECUTIONS_DATA_PRUNE=true
       - EXECUTIONS_DATA_MAX_AGE=168
+      - NODES_EXCLUDE=[]
+      - N8N_RESTRICT_FILE_ACCESS_TO=/files
+      - N8N_DEFAULT_BINARY_DATA_MODE=filesystem
     volumes:
       - ./data:/home/node/.n8n
+      - /home/rabikryadav/media:/files
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     networks:
       - default
       - proxy
       - database
     mem_limit: 1536m
 
-  media-tools:
+    media-tools:
     build: ../media-tools
     restart: unless-stopped
-    mem_limit: 768m
+    user: "1000:1000"
+    environment:
+      - HOME=/tmp
+      - XDG_CACHE_HOME=/tmp/.cache
+      - DENO_DIR=/tmp/deno
+      - SH_MAX_JOBS=1
+    volumes:
+      - /home/rabikryadav/media:/files
+      - ../media-tools/scripts:/scripts:ro
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health')"
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    mem_limit: 1024m
 
 networks:
   proxy:
@@ -247,14 +312,21 @@ networks:
 **Media Tools**
 
 - Builds its image from the sibling `../media-tools` directory.
-- Runs the FastAPI application on port `8000`.
-- Shares the Compose default network with n8n.
+- Runs a FastAPI application on port `8000`.
+- Provides a private shell execution endpoint at `POST /sh`.
+- Shares the `/files` directory with n8n.
+- Mounts shell scripts from `../media-tools/scripts` at `/scripts` as read-only.
+- Runs as UID/GID `1000:1000`, not as root.
+- Includes Edge TTS, FFmpeg, yt-dlp, Deno, and supporting command-line utilities.
+- Uses `SH_MAX_JOBS=1` to limit simultaneous locked jobs.
+- Has a health check that checks the `/health` endpoint.
+- Uses a maximum memory limit of `1024 MB`.
 - Does not publish port `8000` on the host.
 - Does not connect to the public `proxy` network.
 
-**Startup dependency:** `service_started` only confirms that the Media Tools container has started. It does not guarantee that its API is ready. An API health check can be added to Compose in a future improvement.
+**Startup dependency:** n8n uses `condition: service_healthy` for Media Tools. Compose waits for the Media Tools health check to pass before starting n8n.
 
-**PostgreSQL dependency:** Docker Compose cannot make one project wait for another, so n8n has no `depends_on` entry for PostgreSQL. If PostgreSQL is not ready when n8n starts, n8n fails to connect and `restart: unless-stopped` retries until the database is available.
+**PostgreSQL dependency:** Docker Compose cannot make one project wait for another, so n8n has no `depends_on` entry for PostgreSQL. If PostgreSQL is not ready when n8n starts, n8n retries its connection according to its normal restart behavior.
 
 ---
 
@@ -301,58 +373,52 @@ chmod 600 /home/rabikryadav/docker/n8n/.env
 
 ## 6. Media Tools
 
-Media Tools is a custom FastAPI application that provides two main functions:
+Media Tools is a private shell execution service built with FastAPI. It provides an execution environment for commands and scripts initiated by n8n workflows.
 
-1. Text-to-speech generation using Edge TTS.
-2. Audio and video processing using FFmpeg.
+Instead of implementing a separate HTTP endpoint for every media operation, Media Tools exposes a general-purpose shell execution endpoint.
 
-It is intended to be accessed internally by n8n workflows.
+n8n controls:
 
-### 6.1 Dockerfile
+- Input file paths and directories.
+- Output directories and filenames.
+- Commands and scripts to execute.
+- Processing options and parameters.
+- Workflow logic and execution order.
 
-File: `docker/media-tools/Dockerfile`
+Media Tools provides the installed software, shared filesystem, and execution API.
 
-```dockerfile
-FROM python:3.12-slim
+### 6.1 Installed tools
 
-RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg \
-    && rm -rf /var/lib/apt/lists/*
+The Media Tools Docker image includes:
 
-WORKDIR /app
+| Tool | Purpose |
+|---|---|
+| Python 3.12 | FastAPI application runtime and supporting scripts |
+| FastAPI | Internal HTTP API |
+| Uvicorn | ASGI server |
+| Edge TTS | Text-to-speech generation |
+| FFmpeg | Audio and video processing |
+| yt-dlp | Authorized video and media downloads |
+| Deno | JavaScript runtime used by yt-dlp |
+| Node.js | Additional runtime/helper support |
+| bc | Command-line calculations |
+| Shell utilities | General-purpose script execution |
 
-COPY requirements.txt .
-
-RUN pip install --no-cache-dir -r requirements.txt
-
-COPY app.py .
-
-CMD ["uvicorn", "app:app", "--host", "0.0.0.0", "--port", "8000"]
-```
-
-### 6.2 Python dependencies
-
-File: `docker/media-tools/requirements.txt`
-
-```text
-fastapi
-uvicorn
-python-multipart
-edge-tts
-```
-
-### 6.3 Application
-
-File: `docker/media-tools/app.py`
-
-The application provides:
+### 6.2 API endpoints
 
 | Method | Endpoint | Description |
 |---|---|---|
 | GET | `/health` | Checks API availability |
-| POST | `/tts` | Converts text into an MP3 audio file |
-| POST | `/ffmpeg` | Processes an uploaded media file |
+| GET | `/versions` | Returns installed tool versions and service information |
+| POST | `/sh` | Executes a shell command or script |
 
-### 6.4 Health endpoint
+Base URL from n8n:
+
+```text
+http://media-tools:8000
+```
+
+### 6.3 Health endpoint
 
 Request:
 
@@ -368,12 +434,29 @@ Expected response:
 }
 ```
 
-### 6.5 Text-to-speech endpoint
+### 6.4 Versions endpoint
 
 Request:
 
 ```http
-POST http://media-tools:8000/tts
+GET http://media-tools:8000/versions
+```
+
+Returns information about installed versions of:
+
+- yt-dlp
+- FFmpeg
+- Deno
+- Edge TTS
+
+It also reports the media directory and configured maximum number of heavy jobs.
+
+### 6.5 Shell execution endpoint
+
+Request:
+
+```http
+POST http://media-tools:8000/sh
 Content-Type: application/json
 ```
 
@@ -381,89 +464,138 @@ Example request body:
 
 ```json
 {
-  "text": "Hello, this is a text to speech test.",
-  "voice": "en-US-AriaNeural",
-  "rate": "+0%",
-  "volume": "+0%",
-  "pitch": "+0Hz"
+  "cmd": "sh /scripts/generate-tts.sh",
+  "cwd": "/files",
+  "timeout": 180,
+  "lock": true,
+  "env": {
+    "OUTPUT_DIR": "/files/downloads/test",
+    "BASENAME": "test-nepali",
+    "TEXT": "नमस्कार! यो अडियो परीक्षण हो।",
+    "VOICE": "ne-NP-HemkalaNeural",
+    "SAVE_TEXT": "true"
+  }
 }
 ```
 
-Parameters:
+Request parameters:
 
 | Parameter | Required | Default | Description |
 |---|---|---|---|
-| `text` | Yes | None | Text to convert into speech |
-| `voice` | No | `en-US-AriaNeural` | Edge TTS voice |
-| `rate` | No | `+0%` | Speech rate |
-| `volume` | No | `+0%` | Speech volume |
-| `pitch` | No | `+0Hz` | Speech pitch |
+| `cmd` | Yes | None | Shell command or script to execute |
+| `cwd` | No | `/files` | Working directory; must be inside `/files` |
+| `timeout` | No | `3600` seconds | Maximum execution time |
+| `lock` | No | `true` | Whether execution must acquire the shared job semaphore |
+| `env` | No | `{}` | Environment variables passed to the command |
 
-The endpoint returns an MP3 file.
+The `env` object allows n8n to pass dynamic values such as text, file paths, filenames, voice settings, and processing options without inserting those values directly into the shell command.
 
-Edge TTS requires outbound internet connectivity.
+### 6.6 Execution response
 
-### 6.6 FFmpeg endpoint
+The endpoint returns structured JSON containing:
 
-Request:
+| Field | Description |
+|---|---|
+| `ok` | Whether the command completed successfully |
+| `returncode` | Shell process exit code |
+| `timed_out` | Whether execution exceeded the timeout |
+| `duration_seconds` | Execution duration |
+| `stdout` | Standard output, limited to the last 20,000 characters |
+| `stderr` | Standard error, limited to the last 5,000 characters |
 
-```http
-POST http://media-tools:8000/ffmpeg
-Content-Type: multipart/form-data
+Example:
+
+```json
+{
+  "ok": true,
+  "returncode": 0,
+  "timed_out": false,
+  "duration_seconds": 0.0,
+  "stdout": "Media Tools execution successful\n",
+  "stderr": ""
+}
 ```
 
-Form fields:
+A command returning a non-zero exit code indicates failure. n8n workflows should inspect the response before proceeding to subsequent steps.
 
-| Field | Required | Default | Description |
-|---|---|---|---|
-| `file` | Yes | None | Uploaded input media file |
-| `args` | No | Empty | FFmpeg arguments |
-| `ext` | No | `mp3` | Output file extension |
+### 6.7 Available shell scripts
 
-The API processes the uploaded file using FFmpeg and returns the generated output file.
-
-The current implementation:
-
-- Uses a maximum execution timeout of 600 seconds.
-- Validates that the output extension contains only letters and numbers.
-- Removes temporary files after processing.
-- Returns an error if FFmpeg processing fails.
-
-### 6.7 Access from n8n
-
-Use the following base URL in n8n HTTP Request nodes:
+Scripts are stored in:
 
 ```text
-http://media-tools:8000
+docker/media-tools/scripts/
 ```
 
-Examples:
+They are mounted read-only inside the container at:
 
 ```text
-GET  http://media-tools:8000/health
-POST http://media-tools:8000/tts
-POST http://media-tools:8000/ffmpeg
+/scripts/
 ```
 
-Do not use `localhost` from inside n8n to access Media Tools. In a container, `localhost` refers to that same container.
+| Script | Purpose |
+|---|---|
+| `generate-tts.sh` | Generates MP3 narration and SRT subtitles using Edge TTS |
+| `generate-video.sh` | Creates video output using FFmpeg, images, audio, subtitles, and optional overlays or logos |
+| `convert-media.sh` | Converts or processes media files using FFmpeg |
+| `download-video.sh` | Downloads authorized media using yt-dlp |
 
-### 6.8 Media Tools security
+See [`docker/media-tools/scripts/README.md`](../media-tools/scripts/README.md) for script parameters, required environment variables, and usage examples.
 
-The current Media Tools application does not implement:
+### 6.8 Shared media storage
 
-- API authentication.
-- Explicit upload-size limits.
-- Strict FFmpeg argument allowlisting.
+The host directory:
 
-The API must remain internal-only.
+```text
+/home/rabikryadav/media/
+```
+
+is mounted inside both n8n and Media Tools as:
+
+```text
+/files
+```
+
+Example:
+
+| Host path | Container path |
+|---|---|
+| `/home/rabikryadav/media/downloads/` | `/files/downloads/` |
+| `/home/rabikryadav/media/assets/` | `/files/assets/` |
+
+Both containers access the same underlying files.
+
+Large files should be processed directly through the shared filesystem. Do not transfer large video or audio files through HTTP request bodies when a shared path can be used.
+
+### 6.9 Execution and concurrency
+
+Media Tools supports two execution modes:
+
+- `lock: true`: Acquires the shared execution semaphore before running a command. Use this for heavy operations such as video generation, conversion, and large downloads.
+- `lock: false`: Runs without acquiring the shared semaphore. Use this for short, lightweight operations when appropriate.
+
+The configured `SH_MAX_JOBS=1` allows only one locked job at a time.
+
+This is intentional because the server has limited memory and processing resources. Avoid running multiple heavy media jobs simultaneously.
+
+### 6.10 Media Tools security
+
+The `/sh` endpoint can execute arbitrary shell commands. It is a powerful internal service and must be treated as a security-sensitive component.
 
 Security requirements:
 
 - Do not publish port `8000` to the host.
 - Do not attach Media Tools to the public `proxy` network.
-- Do not expose its API directly to the internet.
-- Restrict access to trusted internal services.
-- Consider authentication, upload limits, and FFmpeg argument validation before allowing broader access.
+- Do not expose the API directly to the internet.
+- Keep access restricted to trusted internal services, particularly n8n.
+- Keep the Media Tools container running as a non-root user.
+- Use the `env` object for dynamic workflow values instead of interpolating external text into shell command strings.
+- Do not put untrusted external content into `cmd`.
+- Validate file paths and workflow inputs before executing commands.
+- Keep scripts mounted read-only inside the container.
+
+The API validates the working directory (`cwd`) to keep it inside `/files`. This does not restrict every filesystem operation that a shell command can perform. The working-directory check is not a complete filesystem sandbox.
+
+The non-root container user reduces risk but does not make arbitrary shell execution safe. Only trusted internal workflows should be allowed to call this endpoint.
 
 ---
 
@@ -521,7 +653,8 @@ Docker Compose will:
 
 1. Build the Media Tools image.
 2. Start Media Tools.
-3. Start n8n after Media Tools has started.
+3. Wait for its `/health` endpoint to pass the configured health check.
+4. Start n8n after Media Tools becomes healthy.
 
 n8n then connects to the shared PostgreSQL. On the very first start with an empty database, n8n runs a long list of database migrations. This can take several minutes on the current hardware. **Do not stop or restart n8n while the log says "Migrations in progress".**
 
@@ -582,21 +715,77 @@ Expected response:
 {"ok":true}
 ```
 
-### 8.4 Check n8n logs
+### 8.4 Check installed tools
+
+Run from the n8n deployment directory:
 
 ```bash
-docker compose logs --since 5m n8n
+docker compose exec media-tools python -c "import urllib.request; print(urllib.request.urlopen('http://127.0.0.1:8000/versions').read().decode())"
 ```
 
-Expected: the database migrations finish and the log shows that the editor is accessible at `https://n8n.vidsikmultipurpose.com.np`. Check for database connection errors or startup failures.
+Confirm that the expected tools and versions are reported.
 
-### 8.5 Check public access
+### 8.5 Check shell execution
 
-Open:
+Run this request from the n8n container:
 
-https://n8n.vidsikmultipurpose.com.np
+```bash
+docker compose exec n8n node -e "
+fetch('http://media-tools:8000/sh', {
+  method: 'POST',
+  headers: {'Content-Type': 'application/json'},
+  body: JSON.stringify({
+    cmd: 'echo Media Tools execution successful',
+    cwd: '/files',
+    timeout: 30,
+    lock: false
+  })
+})
+.then(async r => {
+  console.log('HTTP Status:', r.status);
+  console.log(await r.text());
+})
+.catch(e => {
+  console.error(e);
+  process.exit(1);
+});
+"
+```
 
-Confirm that the n8n login page loads successfully.
+Expected response:
+
+```json
+{
+  "ok": true,
+  "returncode": 0,
+  "timed_out": false,
+  "stdout": "Media Tools execution successful\n",
+  "stderr": ""
+}
+```
+
+### 8.6 Check shared filesystem access
+
+Confirm that both containers can access the shared media directory:
+
+```bash
+docker compose exec n8n ls -ld /files
+docker compose exec media-tools ls -ld /files
+```
+
+Confirm that Media Tools can access the mounted scripts:
+
+```bash
+docker compose exec media-tools ls -l /scripts
+```
+
+### 8.7 Check n8n logs
+
+Use the existing n8n log verification instructions from the previous subsection, with the updated numbering.
+
+### 8.8 Check public access
+
+Use the existing public n8n URL verification instructions from the previous subsection, with the updated numbering.
 
 ---
 
@@ -679,29 +868,17 @@ Current container memory limits:
 | Service | Memory limit | Compose project |
 |---|---:|---|
 | n8n | 1536 MB | `docker/n8n` |
-| Media Tools | 768 MB | `docker/n8n` |
+| Media Tools | 1024 MB | `docker/n8n` |
 | Shared PostgreSQL | 512 MB | `docker/postgres` |
-| **Total** | **2816 MB (2.75 GiB)** | |
+| **Total** | **3072 MB (3 GiB)** | |
 
 These are maximum container memory limits, not reserved memory.
 
-The server has 4 GB of physical RAM. Ubuntu, Docker, Cloudflare Tunnel, MySQL, and other running services also require memory. Every application added to the shared PostgreSQL increases its memory use.
+The server has 4 GB of physical RAM. Ubuntu, Docker, Cloudflare Tunnel, MySQL, and other running services also require memory. The configured limits do not guarantee that all services can safely use their maximum memory simultaneously.
+
+Media Tools uses `SH_MAX_JOBS=1` to restrict simultaneous locked operations. This helps avoid excessive resource consumption during media processing.
 
 Monitor actual usage before increasing limits or deploying additional services.
-
-Useful commands:
-
-```bash
-free -h
-```
-
-```bash
-docker stats
-```
-
-```bash
-docker compose top
-```
 
 ---
 
@@ -944,7 +1121,7 @@ docker compose exec n8n node -e "fetch('http://media-tools:8000/health').then(r 
 
 Confirm that n8n and Media Tools share the Compose default network.
 
-### Text-to-speech requests fail
+### Shell execution requests fail
 
 Check Media Tools logs:
 
@@ -952,18 +1129,89 @@ Check Media Tools logs:
 docker compose logs --tail=100 media-tools
 ```
 
-Verify outbound internet connectivity and Edge TTS availability.
+Check the API health endpoint:
 
-### FFmpeg requests fail
+```bash
+docker compose exec n8n node -e "fetch('http://media-tools:8000/health').then(r => r.text()).then(console.log).catch(console.error)"
+```
 
-Check the Media Tools logs and returned FFmpeg error.
+Check the `/sh` response for:
+
+- Non-zero `returncode`.
+- `timed_out: true`.
+- Error details in `stderr`.
+
+Verify that the requested script exists inside `/scripts` and that the working directory exists inside `/files`.
+
+### Media Tools container is unhealthy
+
+Check container status:
+
+```bash
+docker compose ps media-tools
+```
+
+Inspect health information:
+
+```bash
+docker inspect n8n-media-tools-1 --format '{{json .State.Health}}'
+```
+
+Check application logs:
+
+```bash
+docker compose logs --tail=100 media-tools
+```
+
+Verify that the FastAPI application is listening on port `8000` and that the `/health` endpoint responds.
+
+### Shell scripts cannot find input or output files
+
+Check that both containers share the same `/files` mount:
+
+```bash
+docker compose exec n8n ls -ld /files
+docker compose exec media-tools ls -ld /files
+```
+
+Verify the paths passed by n8n. Remember that host paths such as `/home/rabikryadav/media/...` must be referenced inside containers as `/files/...`.
+
+### Permission denied when creating media files
+
+Media Tools runs as UID/GID `1000:1000`.
+
+Check ownership and permissions on the host:
+
+```bash
+ls -ld /home/rabikryadav/media
+```
+
+If necessary, correct ownership:
+
+```bash
+sudo chown -R rabikryadav:rabikryadav /home/rabikryadav/media
+```
+
+### Media processing jobs time out
+
+Check the `timeout` value in the n8n HTTP Request node.
+
+Inspect Media Tools logs and the returned `stderr`.
+
+Increase the timeout only when the operation genuinely needs more time. Keep the server's memory and processing limitations in mind.
+
+### Video generation or conversion fails
+
+Inspect the returned shell execution response and Media Tools logs.
 
 Verify:
 
-- The uploaded file is valid.
-- The output extension is supported.
-- The FFmpeg arguments are valid.
-- The request completes within the 600-second timeout.
+- All input files exist under `/files`.
+- The output directory is writable.
+- FFmpeg arguments and filter settings are valid.
+- Required fonts and other assets are available.
+- The execution timeout is sufficient.
+- Available disk space and memory are adequate.
 
 ### n8n is unavailable through the domain
 
@@ -1008,6 +1256,13 @@ Do not delete persistent application directories or database data directories as
 - [ ] Backups and credentials are never committed to GitHub.
 - [ ] Container resource and disk usage are monitored.
 - [ ] Production updates are backed up and reviewed.
+- [ ] Media Tools `/sh` endpoint is accessible only through the internal Docker network.
+- [ ] Media Tools runs as UID/GID `1000:1000`.
+- [ ] Media Tools scripts are mounted read-only.
+- [ ] n8n passes dynamic values through the `env` object.
+- [ ] Untrusted external text is never inserted directly into shell commands.
+- [ ] Heavy processing uses `lock: true`.
+- [ ] Shared media storage permissions are restricted to trusted users and services.
 
 ---
 
@@ -1020,10 +1275,14 @@ Do not delete persistent application directories or database data directories as
 - [FastAPI Documentation](https://fastapi.tiangolo.com/)
 - [FFmpeg Documentation](https://ffmpeg.org/documentation.html)
 - [Edge TTS GitHub Repository](https://github.com/rany2/edge-tts)
+- [yt-dlp Documentation](https://github.com/yt-dlp/yt-dlp)
+- [Deno Documentation](https://docs.deno.com/)
 
 ---
 
 ## 16. Change History
+
+- 2026-12-18: Reworked Media Tools into a general-purpose internal shell execution service. Added the `/sh` and `/versions` endpoints, shared `/files` storage, read-only script mounting, Edge TTS, FFmpeg, yt-dlp, Deno, and shell utility support. Added TTS generation, video generation, media conversion, and video download scripts. Added a Media Tools health check, non-root execution, and single-job concurrency control. Updated n8n file access, binary-data configuration, deployment, verification, security, and resource documentation.
 
 - 2026-12-12: n8n moved from its own bundled PostgreSQL container to the shared PostgreSQL in `docker/postgres`. The `postgres` service and `postgres-data/` directory were removed from this Compose project. `POSTGRES_PASSWORD` was replaced by `N8N_DB_PASSWORD`. The `data/` directory ownership requirement (UID 1000) was added. Backup and restore steps were rewritten for the shared PostgreSQL.
 

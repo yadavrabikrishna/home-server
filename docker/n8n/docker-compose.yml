@@ -21,15 +21,45 @@ services:
       - TZ=Asia/Kathmandu
       - EXECUTIONS_DATA_PRUNE=true
       - EXECUTIONS_DATA_MAX_AGE=168
+      # Execute Command node enabled (runs inside the n8n container)
+      - NODES_EXCLUDE=[]
+      # File nodes may only use this folder
+      - N8N_RESTRICT_FILE_ACCESS_TO=/files
+      # Keep binary data (audio/video) on disk instead of RAM
+      - N8N_DEFAULT_BINARY_DATA_MODE=filesystem
     volumes:
       - ./data:/home/node/.n8n
+      # The shared media folder: n8n and media-tools both call it /files
+      - /home/rabikryadav/media:/files
+    # Lets the n8n SSH node reach this server as host.docker.internal
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     networks: [default, proxy, database]
     mem_limit: 1536m
 
   media-tools:
     build: ../media-tools
     restart: unless-stopped
-    mem_limit: 768m
+    # Same user as n8n and as the folder owner, so every file has one owner
+    user: "1000:1000"
+    environment:
+      - HOME=/tmp
+      - XDG_CACHE_HOME=/tmp/.cache
+      - DENO_DIR=/tmp/deno
+      # Heavy /sh jobs (ffmpeg) run one at a time. Raise only after the RAM upgrade.
+      - SH_MAX_JOBS=1
+    volumes:
+    # Same folder, same name as in n8n
+      - /home/rabikryadav/media:/files
+      # Your scripts, read-only. Edit them on the server or in Git; no rebuild needed.
+      - ../media-tools/scripts:/scripts:ro
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    mem_limit: 1024m
 
 networks:
   proxy:
